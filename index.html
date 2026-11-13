@@ -921,7 +921,7 @@
       <h2>Teacher Login</h2>
       <p class="muted">Sign in with an approved Google account to open the house points tracker.</p>
       <form id="loginForm" class="testing-fallback">
-        <p class="muted">Testing back door: use the teacher passcode to preview another approved teacher's view.</p>
+        <p class="muted">Local preview only. Use Google sign-in to access saved classroom data.</p>
         <div class="form-row">
           <div class="field-12">
             <label for="teacherViewAs">View as</label>
@@ -932,14 +932,13 @@
             <input id="teacherPasscode" type="password" autocomplete="current-password">
           </div>
           <div class="field-12">
-            <button type="submit">Open Tracker</button>
+            <button type="submit">Open Local Preview</button>
           </div>
         </div>
       </form>
       <p id="loginMessage" class="error"></p>
       <div class="auth-box">
         <button type="button" id="googleSignInButton">Sign in with Google</button>
-        <button type="button" class="secondary" id="googleRedirectButton">Google Redirect Login</button>
         <button type="button" class="secondary" id="googleSignOutButton">Sign Out</button>
         <p id="googleAuthStatus" class="auth-status">Google sign-in is not configured yet.</p>
         <p id="googleAuthDebug" class="auth-status">Auth debug: not checked yet.</p>
@@ -1347,7 +1346,7 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
     document.getElementById("openTeacherLogin").addEventListener("click", showTeacherLogin);
     document.getElementById("openTeacherGoogleLogin").addEventListener("click", () => {
       showTeacherLogin();
-      document.getElementById("googleRedirectButton").click();
+      document.getElementById("googleSignInButton").click();
     });
     document.getElementById("openStudentLogin").addEventListener("click", showStudentLogin);
     document.getElementById("dashboardTab").addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
@@ -3273,11 +3272,9 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-app.js";
     import {
       getAuth,
-      getRedirectResult,
       GoogleAuthProvider,
       onAuthStateChanged,
       signInWithPopup,
-      signInWithRedirect,
       signOut
     } from "https://www.gstatic.com/firebasejs/11.9.1/firebase-auth.js";
     import {
@@ -3317,7 +3314,6 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
     };
 
     const googleSignInButton = document.getElementById("googleSignInButton");
-    const googleRedirectButton = document.getElementById("googleRedirectButton");
     const googleSignOutButton = document.getElementById("googleSignOutButton");
     const googleAuthStatus = document.getElementById("googleAuthStatus");
     const googleAuthDebug = document.getElementById("googleAuthDebug");
@@ -3342,17 +3338,8 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       googleAuthStatus.textContent = "Sign in with Google to request or open access.";
       updateAuthDebug("Firebase ready.");
       googleSignInButton.addEventListener("click", signInWithGoogle);
-      googleRedirectButton.addEventListener("click", signInWithGoogleRedirect);
       googleSignOutButton.addEventListener("click", signOutTeacherAccount);
       onAuthStateChanged(auth, handleSignedInUser);
-      getRedirectResult(auth).then(result => {
-        updateAuthDebug(result && result.user
-          ? `Redirect returned ${result.user.email || "a Google account"}.`
-          : "Redirect checked; no returned Google account.");
-      }).catch(error => {
-        updateAuthDebug(`Redirect error: ${error.code || error.message}`);
-        googleAuthStatus.textContent = `Google sign-in did not finish: ${error.message}`;
-      });
       window.openTeacherToolsIfSignedIn = () => {
         markTeacherToolsRequested();
         if (auth.currentUser) {
@@ -3376,7 +3363,6 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       };
     } else {
       googleSignInButton.disabled = true;
-      googleRedirectButton.disabled = true;
       googleSignOutButton.disabled = true;
       updateAuthDebug("Firebase config missing.");
     }
@@ -3390,22 +3376,17 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       googleAuthStatus.textContent = "Opening Google sign-in...";
       updateAuthDebug("Trying Google popup sign-in.");
       try {
-        await signInWithPopup(auth, new GoogleAuthProvider());
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        await signInWithPopup(auth, provider);
       } catch (error) {
         updateAuthDebug(`Popup error: ${error.code || error.message}`);
         if (error.code === "auth/popup-blocked" || error.code === "auth/operation-not-supported-in-this-environment") {
-          await signInWithGoogleRedirect();
+          googleAuthStatus.textContent = "Open Room 113 in a regular browser tab, allow pop-ups for this site, then choose Sign in with Google.";
           return;
         }
         googleAuthStatus.textContent = `Google sign-in did not finish: ${error.message}`;
       }
-    }
-
-    async function signInWithGoogleRedirect() {
-      markTeacherToolsRequested();
-      googleAuthStatus.textContent = "Redirecting to Google sign-in...";
-      updateAuthDebug(`Redirect start from ${window.location.hostname}.`);
-      await signInWithRedirect(auth, new GoogleAuthProvider());
     }
 
     async function signOutTeacherAccount() {
