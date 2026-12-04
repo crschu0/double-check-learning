@@ -315,6 +315,12 @@
     .table-wrap {
       overflow-x: auto;
     }
+    table.analytics-matrix { display: table !important; }
+    .analytics-matrix thead { display: table-header-group !important; }
+    .analytics-matrix tbody { display: table-row-group !important; }
+    .analytics-matrix tr { display: table-row !important; }
+    .analytics-matrix th, .analytics-matrix td { display: table-cell !important; white-space: normal; }
+    .analytics-matrix td::before { display: none !important; }
 
     th,
     td {
@@ -2526,6 +2532,62 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
         document.body.classList.contains("tracker-open");
     }
 
+    function classifyPointReason(raw) {
+      const reason = String(raw || "").trim().toLowerCase().replace(/\s+/g," ");
+      if (!reason) return "No reason recorded";
+      const rules = [
+        ["Assignment notebook", /\b(?:assignment|agenda|planner)\s*(?:note\s*book|book|planner)?\b(?=.*\b(?:notebook|note book|agenda|planner)\b)|\b(?:assignment notebook|agenda|planner)\b/],
+        ["Homework / incomplete work", /\b(?:home\s*work|missing assignment|late assignment|incomplete (?:work|assignment)|unfinished work|work not (?:done|completed)|did not (?:do|finish|complete|turn in)|didn't (?:do|finish|complete|turn in)|no assignment)\b/],
+        ["Materials / preparedness", /\b(?:pencils?|pens?|calculators?|materials?|supplies|unprepared|forgot|forget|locker|packet|binder|folder|chromebook|textbook|notebook)\b/],
+        ["Talking / noise", /\b(?:talk(?:ing|ed|s)?|chatting|interrupt(?:ing|ions?)?|noise|noisy|yelling|shouting|calling out|blurting)\b/],
+        ["Disrespect / refusal", /\b(?:disrespect(?:ful)?|defian(?:ce|t)|refus(?:e|ed|al|ing)|backtalk|talk(?:ing|ed)? back|insubordinat\w*|argu(?:ing|ed|ment)|eye roll(?:ing)?)\b/],
+        ["Safety / physical conduct", /\b(?:fight(?:ing)?|hit(?:ting)?|kick(?:ing)?|push(?:ing|ed)?|throw(?:ing|n)?|threw|threat(?:ening|s)?|bully(?:ing)?|unsafe|physical aggression)\b/],
+        ["Other disruption", /\b(?:disrupt(?:ion|ive|ing)?|off.task|goof(?:ing|y)?|horseplay|distract(?:ing|ion)?|out of seat|silly)\b/]
+      ];
+      const matches = rules.filter(([,pattern])=>pattern.test(reason)).map(([label])=>label);
+      // Specific notebook wording takes precedence over generic materials.
+      if (matches.includes("Assignment notebook")) {
+        const i=matches.indexOf("Materials / preparedness"); if(i>=0)matches.splice(i,1);
+      }
+      if (matches.includes("Disrespect / refusal") && /\btalk(?:ing|ed)? back\b/.test(reason) && !/\b(?:noise|yelling|shouting|interrupting|calling out|blurting|chatting)\b/.test(reason)) {
+        const i=matches.indexOf("Talking / noise"); if(i>=0)matches.splice(i,1);
+      }
+      if (matches.length>1) return "Multiple possible categories";
+      if (matches.length===1) return matches[0];
+      if (/^(?:lunch(?: recess)?|recess|study hall|hallway|class|bus|cafeteria)[.!]?$/.test(reason)) return "Location / period only";
+      return "Other / needs review";
+    }
+
+    function renderPointConsistency(points, teachers, teacherKey, percent) {
+      const categories = ["Assignment notebook","Homework / incomplete work","Materials / preparedness","Talking / noise","Other disruption","Disrespect / refusal","Safety / physical conduct","Location / period only","Multiple possible categories","Other / needs review","No reason recorded"];
+      const rows = [...teachers.entries()].sort((a,b)=>b[1].entries-a[1].entries);
+      const byTeacher = new Map(), byCategory = new Map(), exact = new Map(), concentration = new Map();
+      points.forEach(point=>{
+        const teacher=teacherKey(point), category=classifyPointReason(point.reason);
+        const counts=byTeacher.get(teacher)||new Map();counts.set(category,(counts.get(category)||0)+1);byTeacher.set(teacher,counts);
+        byCategory.set(category,(byCategory.get(category)||0)+1);
+        const reason=String(point.reason||"").trim().toLowerCase().replace(/\s+/g," ")||"No reason recorded";
+        const reasonCounts=exact.get(reason)||new Map();reasonCounts.set(teacher,(reasonCounts.get(teacher)||0)+1);exact.set(reason,reasonCounts);
+        const student=point.studentId||point.studentName||"Unknown";
+        const studentCounts=concentration.get(teacher)||new Map();studentCounts.set(student,(studentCounts.get(student)||0)+1);concentration.set(teacher,studentCounts);
+      });
+      const esc=escapeHtml;
+      const matrix=(labels,lookup)=>'<div style="overflow-x:auto"><table class="analytics-matrix" style="min-width:700px"><thead><tr><th>Recorded category / reason</th><th>All entries</th>'+rows.map(([t])=>'<th>'+esc(t)+'</th>').join("")+'</tr></thead><tbody>'+labels.map(label=>{
+        const values=rows.map(([t,v])=>{const n=lookup(label,t);return '<td>'+n+' <small class="muted">('+percent(n,v.entries)+')</small></td>';});
+        return '<tr><td>'+esc(label)+'</td><td>'+rows.reduce((sum,[t])=>sum+lookup(label,t),0)+'</td>'+values.join("")+'</tr>';
+      }).join("")+'</tbody></table></div>';
+      const missingRows=rows.map(([t,v])=>{
+        const m=byTeacher.get(t)||new Map(), missing=m.get("No reason recorded")||0, vague=m.get("Location / period only")||0;
+        const c=[...(concentration.get(t)||new Map()).values()].sort((a,b)=>b-a);
+        return '<tr><td>'+esc(t)+'</td><td>'+v.entries+'</td><td>'+missing+' ('+percent(missing,v.entries)+')</td><td>'+vague+'</td><td>'+c.length+'</td><td>'+percent(c.slice(0,4).reduce((a,b)=>a+b,0),v.entries)+'</td></tr>';
+      }).join("");
+      const exactLabels=[...exact.keys()].sort((a,b)=>[...exact.get(b).values()].reduce((x,y)=>x+y,0)-[...exact.get(a).values()].reduce((x,y)=>x+y,0)||a.localeCompare(b));
+      return '<section style="margin-top:24px;padding-top:16px;border-top:2px solid var(--line)"><h3>Consistency analysis — recorded infractions</h3><p class="muted">Each cell shows recorded entries and percentage of that teacher’s entries in the selected period. Keyword categories are provisional, not severity judgments. Ambiguous or unrecognized reasons remain separate. These data cannot measure unrecorded behavior, equal treatment of identical incidents, exposure time, or teacher effectiveness.</p>'+
+      matrix(categories,(label,t)=>byTeacher.get(t)?.get(label)||0)+
+      '<h3 style="margin-top:20px">Documentation and student concentration</h3><p class="muted">Top-four share is the percentage of each teacher’s recorded entries attributed to their four most frequently recorded students. A high share is a review prompt, not evidence of bias. Missing written reasons do not establish a lack of verbal explanation.</p><div style="overflow-x:auto"><table class="analytics-matrix" style="min-width:700px"><thead><tr><th>Teacher</th><th>Entries</th><th>No reason</th><th>Location only</th><th>Distinct student records</th><th>Top-four share</th></tr></thead><tbody>'+missingRows+'</tbody></table></div>'+
+      '<details style="margin-top:16px"><summary style="cursor:pointer;font-weight:bold">Exact recorded reasons by teacher ('+exactLabels.length+' distinct labels)</summary><p class="muted">Case and repeated spaces normalized; otherwise original reason wording is retained for checking the provisional categories.</p>'+matrix(exactLabels,(label,t)=>exact.get(label)?.get(t)||0)+'</details></section>';
+    }
+
     function renderMiddleAnalytics() {
       const tab = document.getElementById("middleAnalyticsTab");
       const panel = document.getElementById("middleAnalyticsPanel");
@@ -2539,14 +2601,17 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
         ? currentWeekPoints() : state.points;
       const teachers = new Map(), reasons = new Map(), weeks = new Map(), students = new Map();
       let total = 0, missing = 0;
+      const teacherKey = point => {
+        const email = String(point.teacherEmail || "").trim().toLowerCase();
+        const profile = email && teacherViewProfiles.find(p => p.email === email);
+        return profile ? profile.name : email || point.teacherName || "Not recorded (legacy)";
+      };
       const add = (map, key, value) => { const row = map.get(key) || {entries:0,points:0}; row.entries++; row.points += value; map.set(key,row); };
       state.students.forEach(student => students.set(student.id,{name:student.name, entries:0,points:0,teachers:new Map()}));
       points.forEach(point => {
         const value = Number(point.value) || 0;
         total += value;
-        const email = String(point.teacherEmail || "").trim().toLowerCase();
-        const profile = email && teacherViewProfiles.find(p => p.email === email);
-        const teacher = profile ? profile.name : email || point.teacherName || "Not recorded (legacy)";
+        const teacher = teacherKey(point);
         const reason = String(point.reason || "").trim();
         if (!reason) missing++;
         add(teachers,teacher,value); add(reasons,reason ? reason.toLowerCase().replace(/\s+/g," ") : "No reason recorded",value);
@@ -2568,7 +2633,7 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       content.innerHTML = '<div class="stat-grid">'+[
         ["Total points",total],["Point entries",points.length],["Students with points",studentRows.filter(v=>v.entries).length],["Entries without a reason",missing+" ("+percent(missing,points.length)+")"]
       ].map(([k,v])=>'<div class="stat"><span class="muted">'+escapeHtml(k)+'</span><strong>'+escapeHtml(String(v))+'</strong></div>').join("")+'</div>'+
-      table("Teacher totals",sorted(teachers),true)+table("Recorded reasons",sorted(reasons),true)+table("Weekly trend (Friday start)",[...weeks.entries()].sort((a,b)=>b[0].localeCompare(a[0])),false)+
+      table("Teacher totals",sorted(teachers),true)+renderPointConsistency(points,teachers,teacherKey,percent)+table("Recorded reasons",sorted(reasons),true)+table("Weekly trend (Friday start)",[...weeks.entries()].sort((a,b)=>b[0].localeCompare(a[0])),false)+
       '<h3 style="margin-top:20px">Student distribution and issuing teachers</h3><div class="table-wrap"><table><thead><tr><th>Student</th><th>Entries</th><th>Points</th><th>Teacher breakdown</th></tr></thead><tbody>'+studentRows.map(v=>'<tr><td>'+escapeHtml(v.name)+'</td><td>'+v.entries+'</td><td>'+v.points+'</td><td>'+sorted(v.teachers).map(([k,t])=>escapeHtml(k)+": "+t.points).join("; ")+'</td></tr>').join("")+'</tbody></table></div><p class="muted">Missing recorded reasons do not establish whether a student was verbally informed. Grade-level and exposure-adjusted rates are unavailable because the tracker does not store grade or supervision time.</p>';
     }
 
