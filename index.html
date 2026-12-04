@@ -993,9 +993,16 @@
       <div class="dashboard-tabs" aria-label="Teacher dashboard tabs">
         <button class="dashboard-tab active" type="button" id="dashboardTab">Dashboard</button>
         <button class="dashboard-tab admin-only" type="button" id="helpfulTextTab">Helpful Text</button>
+        <button class="dashboard-tab" type="button" id="middleAnalyticsTab" hidden>Middle School Analytics</button>
       </div>
     </section>
 
+    <section class="panel" id="middleAnalyticsPanel" hidden style="margin:16px 0;scroll-margin-top:16px">
+      <div class="button-row"><h2 style="margin:0;flex:1">Middle School Analytics</h2><button type="button" class="secondary" id="closeMiddleAnalytics">Close</button></div>
+      <p class="muted">Owner view · All retained point records, including historical students. Counts describe use of the program, not teacher effectiveness.</p>
+      <label for="middleAnalyticsRange">Period</label><select id="middleAnalyticsRange"><option value="all">All retained records</option><option value="week">Current incentive week</option></select>
+      <div id="middleAnalyticsContent" style="margin-top:12px"></div>
+    </section>
     <div class="grid">
       <section class="panel span-12">
         <h2>Customize Dashboard</h2>
@@ -1910,6 +1917,7 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
 
     function renderTeacherIdentity() {
       applyTeacherPermissions();
+      renderMiddleAnalytics();
       activeTeacherViewLabel.textContent = canManageProgram()
         ? `Viewing as ${activeTeacherView.name} (${activeTeacherView.email}). Full access: incentives, Freckle, Scratch, settings, and teacher approvals.`
         : `Viewing as ${activeTeacherView.name} (${activeTeacherView.email}). Limited access: add and remove incentive points only.`;
@@ -2509,7 +2517,71 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       renderTeacherProgress();
       renderLog();
       renderHistory();
+      renderMiddleAnalytics();
     }
+
+    function canViewMiddleAnalytics() {
+      return canManageProgram() && firebaseStateReady &&
+        window.isAuthenticatedAnalyticsOwner?.() === true &&
+        document.body.classList.contains("tracker-open");
+    }
+
+    function renderMiddleAnalytics() {
+      const tab = document.getElementById("middleAnalyticsTab");
+      const panel = document.getElementById("middleAnalyticsPanel");
+      const content = document.getElementById("middleAnalyticsContent");
+      if (!canViewMiddleAnalytics()) {
+        tab.hidden = true; panel.hidden = true; content.replaceChildren(); return;
+      }
+      tab.hidden = false;
+      if (panel.hidden) return;
+      const points = document.getElementById("middleAnalyticsRange").value === "week"
+        ? currentWeekPoints() : state.points;
+      const teachers = new Map(), reasons = new Map(), weeks = new Map(), students = new Map();
+      let total = 0, missing = 0;
+      const add = (map, key, value) => { const row = map.get(key) || {entries:0,points:0}; row.entries++; row.points += value; map.set(key,row); };
+      state.students.forEach(student => students.set(student.id,{name:student.name, entries:0,points:0,teachers:new Map()}));
+      points.forEach(point => {
+        const value = Number(point.value) || 0;
+        total += value;
+        const email = String(point.teacherEmail || "").trim().toLowerCase();
+        const profile = email && teacherViewProfiles.find(p => p.email === email);
+        const teacher = profile ? profile.name : email || point.teacherName || "Not recorded (legacy)";
+        const reason = String(point.reason || "").trim();
+        if (!reason) missing++;
+        add(teachers,teacher,value); add(reasons,reason ? reason.toLowerCase().replace(/\s+/g," ") : "No reason recorded",value);
+        const date = String(point.date || "").slice(0,10);
+        let week = "Unknown date";
+        if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          const d = new Date(date+"T12:00:00Z");
+          if (!isNaN(d)) {d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+2)%7));week=d.toISOString().slice(0,10);}
+        }
+        add(weeks,week,value);
+        const id = point.studentId || point.studentName || "Unknown student";
+        const student = students.get(id) || {name:point.studentName || "Unknown / former student",entries:0,points:0,teachers:new Map()};
+        student.entries++;student.points+=value;add(student.teachers,teacher,value);students.set(id,student);
+      });
+      const percent = (n,d) => d ? (100*n/d).toFixed(1)+"%" : "0.0%";
+      const sorted = map => [...map.entries()].sort((a,b)=>b[1].points-a[1].points || b[1].entries-a[1].entries);
+      const table = (heading, rows, share) => '<h3 style="margin-top:20px">'+escapeHtml(heading)+'</h3><div class="table-wrap"><table><thead><tr><th>Category</th><th>Entries</th><th>Points</th>'+(share?'<th>Share of points</th>':'')+'</tr></thead><tbody>'+rows.map(([key,v])=>'<tr><td>'+escapeHtml(key)+'</td><td>'+v.entries+'</td><td>'+v.points+'</td>'+(share?'<td>'+percent(v.points,total)+'</td>':'')+'</tr>').join("")+'</tbody></table></div>';
+      const studentRows = [...students.values()].sort((a,b)=>b.points-a.points || a.name.localeCompare(b.name));
+      content.innerHTML = '<div class="stat-grid">'+[
+        ["Total points",total],["Point entries",points.length],["Students with points",studentRows.filter(v=>v.entries).length],["Entries without a reason",missing+" ("+percent(missing,points.length)+")"]
+      ].map(([k,v])=>'<div class="stat"><span class="muted">'+escapeHtml(k)+'</span><strong>'+escapeHtml(String(v))+'</strong></div>').join("")+'</div>'+
+      table("Teacher totals",sorted(teachers),true)+table("Recorded reasons",sorted(reasons),true)+table("Weekly trend (Friday start)",[...weeks.entries()].sort((a,b)=>b[0].localeCompare(a[0])),false)+
+      '<h3 style="margin-top:20px">Student distribution and issuing teachers</h3><div class="table-wrap"><table><thead><tr><th>Student</th><th>Entries</th><th>Points</th><th>Teacher breakdown</th></tr></thead><tbody>'+studentRows.map(v=>'<tr><td>'+escapeHtml(v.name)+'</td><td>'+v.entries+'</td><td>'+v.points+'</td><td>'+sorted(v.teachers).map(([k,t])=>escapeHtml(k)+": "+t.points).join("; ")+'</td></tr>').join("")+'</tbody></table></div><p class="muted">Missing recorded reasons do not establish whether a student was verbally informed. Grade-level and exposure-adjusted rates are unavailable because the tracker does not store grade or supervision time.</p>';
+    }
+
+    document.getElementById("middleAnalyticsTab").addEventListener("click", () => {
+      if (!canViewMiddleAnalytics()) return;
+      const panel = document.getElementById("middleAnalyticsPanel");
+      panel.hidden = false; renderMiddleAnalytics(); panel.scrollIntoView({behavior:"smooth"});
+    });
+    document.getElementById("closeMiddleAnalytics").addEventListener("click", () => {
+      document.getElementById("middleAnalyticsPanel").hidden = true;
+      document.getElementById("middleAnalyticsContent").replaceChildren();
+    });
+    document.getElementById("middleAnalyticsRange").addEventListener("change", renderMiddleAnalytics);
 
     function renderStudents() {
       if (!state.students.length) {
@@ -3353,6 +3425,7 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       window.createIncentivePoint = createIncentivePoint;
       window.updateIncentivePoint = updateIncentivePoint;
       window.deleteIncentivePoint = deleteIncentivePoint;
+      window.isAuthenticatedAnalyticsOwner = () => Boolean(auth.currentUser && String(auth.currentUser.email || "").trim().toLowerCase() === teacherEmails[0]);
       window.getSignedInTeacherAudit = () => {
         const user = auth.currentUser;
         const email = String(user && user.email || "").trim().toLowerCase();
@@ -3395,6 +3468,9 @@ If you cannot display a 4250 x 5500 image directly in the chat, say so clearly i
       if (saveTimer) clearTimeout(saveTimer);
       await signOut(auth);
       document.body.classList.remove("tracker-open", "student-open");
+      document.getElementById("middleAnalyticsTab").hidden = true;
+      document.getElementById("middleAnalyticsPanel").hidden = true;
+      document.getElementById("middleAnalyticsContent").replaceChildren();
       if (window.clearIdleLogoutTimer) window.clearIdleLogoutTimer();
       googleAuthStatus.textContent = "Signed out.";
       updateAuthDebug("Signed out.");
